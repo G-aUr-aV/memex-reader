@@ -41,6 +41,23 @@ test('index is read-only, omits dotfiles/config/symlinks and never runs frontmat
   assert.equal(index.resolve('Friendly title').path,'wiki/Alias Name.md');
 });
 
+test('serves indexed images and refreshes their identity after file replacement', async t => {
+  const f = await makeFixture();
+  t.after(f.cleanup);
+  const asset = 'wiki/diagram.png';
+  const file = path.join(f.vault, asset);
+  await fs.writeFile(file, 'original image');
+  const index = new VaultIndex(f.vault);
+  await index.initialize();
+  t.after(() => index.close());
+  assert.deepEqual(await index.asset(asset), {data:Buffer.from('original image'), type:'image/png'});
+  await fs.writeFile(file + '.new', 'updated image');
+  await fs.rename(file + '.new', file);
+  await assert.rejects(index.asset(asset), {statusCode:404});
+  await index.refresh();
+  assert.deepEqual(await index.asset(asset), {data:Buffer.from('updated image'), type:'image/png'});
+});
+
 test('refresh picks up edits and removals, and keeps last-good content after a failed scan',async t=>{
   const f=await makeFixture();const index=new VaultIndex(f.vault);await index.initialize();t.after(async()=>{index.close();await f.cleanup();});
   await fs.writeFile(path.join(f.vault,'wiki','new.md'),'# New idea\nA distinct zebrafish thought.');await index.refresh();

@@ -4,7 +4,8 @@ import path from 'node:path';
 import matter from 'gray-matter';
 
 const ROOTS = new Set(['wiki', 'notes', 'raw', 'inbox', 'journal', 'outputs']);
-const IMAGES = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const IMAGE_TYPES = {'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp'};
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
 export const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function termsFor(query = '') {
   if (query.length > 160) throw Object.assign(new Error('Use a search of 160 characters or fewer.'), {statusCode:400});
@@ -63,13 +64,18 @@ export class VaultIndex {
         if (entry.isDirectory()) { await walk(rel); continue; }
         if (!entry.isFile()) continue;
         const ext = path.extname(entry.name).toLowerCase();
-        if (ext !== '.md' && !IMAGES.has(ext)) continue;
-        const st = await fs.lstat(path.join(this.root, rel));
-        if (!st.isFile() || st.isSymbolicLink() || st.size > (ext === '.md' ? 2 : 10) * 1024 * 1024) continue;
-        if (IMAGES.has(ext)) { assets.set(rel, {size:st.size, ext}); continue; }
+        const type = Object.hasOwn(IMAGE_TYPES, ext) ? IMAGE_TYPES[ext] : null;
+        if (ext !== '.md' && !type) continue;
+        const absolutePath = path.join(this.root, rel);
+        const st = await fs.lstat(absolutePath);
+        if (!st.isFile() || st.size > (ext === '.md' ? 2 * 1024 * 1024 : MAX_IMAGE_SIZE)) continue;
+        if (type) {
+          assets.set(rel, {absolutePath, type, dev:st.dev, ino:st.ino});
+          continue;
+        }
         const previous = this.files.get(rel);
         if (previous && previous.mtime === st.mtimeMs && previous.size === st.size) { next.set(rel, previous); continue; }
-        const handle = await fs.open(path.join(this.root, rel), constants.O_RDONLY | constants.O_NOFOLLOW);
+        const handle = await fs.open(absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW);
         let raw;
         try { raw = await handle.readFile('utf8'); } finally { await handle.close(); }
         let parsed;
@@ -154,8 +160,28 @@ export class VaultIndex {
   stats() { return {files:this.files.size,areas:Object.fromEntries(['engineering','learning','personal','other'].map(area=>[area,[...this.files.values()].filter(f=>f.area===area).length])),indexedAt:this.indexedAt}; }
   async asset(relative) {
     const entry=this.assets.get(relative);
-    if (!entry) throw Object.assign(new Error('Image not available.'),{statusCode:404});
-    const handle=await fs.open(path.join(this.root,relative),constants.O_RDONLY|constants.O_NOFOLLOW);
-    try {return {data:await handle.readFile(),type:({'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp'})[entry.ext]};} finally {await handle.close();}
+    const unavailable = () => Object.assign(new Error('Image not available.'), {statusCode:404});
+    if (!entry) throw unavailable();
+    let handle;
+    try {
+      handle = await fs.open(entry.absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const info = await handle.stat();
+      if (!info.isFile() || info.dev !== entry.dev || info.ino !== entry.ino || info.size > MAX_IMAGE_SIZE) {
+        throw unavailable();
+      }
+      const buffer = Buffer.alloc(info.size);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const {bytesRead} = await handle.read(buffer, offset, buffer.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      return {data:buffer.subarray(0, offset), type:entry.type};
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw unavailable();
+      throw error;
+    } finally {
+      await handle?.close();
+    }
   }
 }

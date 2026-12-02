@@ -1,5 +1,7 @@
 # Memex Reader
 
+[![CI](https://github.com/G-aUr-aV/memex-reader/actions/workflows/ci.yml/badge.svg)](https://github.com/G-aUr-aV/memex-reader/actions/workflows/ci.yml)
+
 A private, read-only browser interface for a Markdown vault, with responsive layouts, literal/phrase search, highlighted passages, wiki links, backlinks and a Markdown reader. No vault is included in this source repository.
 
 ## Run locally
