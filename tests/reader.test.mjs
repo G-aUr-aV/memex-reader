@@ -41,21 +41,54 @@ test('index is read-only, omits dotfiles/config/symlinks and never runs frontmat
   assert.equal(index.resolve('Friendly title').path,'wiki/Alias Name.md');
 });
 
-test('serves indexed images and refreshes their identity after file replacement', async t => {
-  const f = await makeFixture();
-  t.after(f.cleanup);
-  const asset = 'wiki/diagram.png';
-  const file = path.join(f.vault, asset);
+test('authenticated image requests recover after the index refreshes a replacement', async t => {
+  const fixture = await makeFixture();
+  const relativePath = 'wiki/diagram.png';
+  const file = path.join(fixture.vault, relativePath);
+  const origin = 'http://reader.example.test';
   await fs.writeFile(file, 'original image');
-  const index = new VaultIndex(f.vault);
-  await index.initialize();
-  t.after(() => index.close());
-  assert.deepEqual(await index.asset(asset), {data:Buffer.from('original image'), type:'image/png'});
+  const app = await createServer({
+    vaultPath: fixture.vault,
+    statePath: fixture.state,
+    publicOrigin: origin,
+    initialPassword: fixturePassword,
+  });
+  t.after(async () => {
+    await app.close();
+    await fixture.cleanup();
+  });
+
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/login',
+    headers: {host:'reader.example.test', origin, 'content-type':'application/json'},
+    payload: {username:'owner', password:fixturePassword},
+  });
+  assert.equal(login.statusCode, 200);
+  const cookie = login.cookies[0].name + '=' + login.cookies[0].value;
+  const image = headers => app.inject({
+    method: 'GET',
+    url: '/api/asset?path=' + encodeURIComponent(relativePath),
+    headers: {host:'reader.example.test', ...headers},
+  });
+  assert.equal((await image({})).statusCode, 401);
+  const original = await image({cookie});
+  assert.equal(original.statusCode, 200);
+  assert.equal(original.headers['content-type'], 'image/png');
+  assert.equal(original.body, 'original image');
+
   await fs.writeFile(file + '.new', 'updated image');
   await fs.rename(file + '.new', file);
-  await assert.rejects(index.asset(asset), {statusCode:404});
-  await index.refresh();
-  assert.deepEqual(await index.asset(asset), {data:Buffer.from('updated image'), type:'image/png'});
+  assert.equal((await image({cookie})).statusCode, 404);
+  await app.vaultIndex.refresh();
+  assert.equal((await image({cookie})).body, 'updated image');
+
+  await fs.truncate(file, 10 * 1024 * 1024 + 1);
+  assert.equal((await image({cookie})).statusCode, 404);
+  await fs.unlink(file);
+  assert.equal((await image({cookie})).statusCode, 404);
+  await app.vaultIndex.refresh();
+  assert.equal((await image({cookie})).statusCode, 404);
 });
 
 test('refresh picks up edits and removals, and keeps last-good content after a failed scan',async t=>{
