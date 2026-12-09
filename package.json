@@ -29,7 +29,7 @@
     "vite": "6.4.6"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1"
+    "@playwright/test": "1.65.1"
   },
   "description": "Private read-only web reader for a Memex Markdown vault",
   "engines": {
